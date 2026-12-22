@@ -16,7 +16,7 @@ class LibraryFile:
 
 
 def list_cbz(library_dir: Path) -> list[LibraryFile]:
-    """Every .cbz one level below each series folder, skipping dot folders."""
+    """Every .cbz one level below each series folder, skipping dot folders, sorted by path."""
     files = []
     with os.scandir(library_dir) as series_entries:
         for series in series_entries:
@@ -34,7 +34,7 @@ def list_cbz(library_dir: Path) -> list[LibraryFile]:
                             size=stat.st_size,
                         )
                     )
-    return files
+    return sorted(files, key=lambda file: file.path)
 
 
 def source_host(cbz_path: Path) -> str | None:

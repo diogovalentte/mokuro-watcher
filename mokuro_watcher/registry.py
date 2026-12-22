@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS chapters (
 );
 CREATE TABLE IF NOT EXISTS series (
     name TEXT PRIMARY KEY,
-    baseline_until REAL NOT NULL
+    baseline_until REAL NOT NULL,
+    burst INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -47,6 +48,10 @@ class Registry:
         self.conn = sqlite3.connect(str(db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(series)")}
+        if "burst" not in columns:
+            with self.conn:
+                self.conn.execute("ALTER TABLE series ADD COLUMN burst INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         self.conn.close()
@@ -67,12 +72,26 @@ class Registry:
         """Series name -> time until which new chapters of it are still the initial download."""
         return dict(self.conn.execute("SELECT name, baseline_until FROM series").fetchall())
 
+    def held_series(self, now: float) -> set[str]:
+        """Known series with an open burst window: their queue waits for it to close."""
+        rows = self.conn.execute(
+            "SELECT name FROM series WHERE burst = 1 AND baseline_until > ?", (now,)
+        )
+        return {row["name"] for row in rows}
+
     def set_series_baseline(self, name: str, until: float) -> None:
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO series (name, baseline_until) VALUES (?, ?)",
+                """
+                INSERT INTO series (name, baseline_until) VALUES (?, ?)
+                ON CONFLICT(name) DO UPDATE SET baseline_until = excluded.baseline_until
+                """,
                 (name, until),
             )
+
+    def mark_series_burst(self, name: str) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE series SET burst = 1 WHERE name = ?", (name,))
 
     def delete_series(self, name: str) -> None:
         with self.conn:

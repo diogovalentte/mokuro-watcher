@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import sys
 import time
 import zipfile
@@ -214,7 +215,7 @@ def test_force_queues_backlog_raw_only(env):
     assert force_series(config, registry, "En") == 0
 
 
-def test_new_series_initial_download_is_skipped(env):
+def test_new_series_only_first_chapter_is_queued(env):
     config, registry, library = env
     start(config, registry, library)
     window = config.series_baseline_seconds
@@ -229,12 +230,74 @@ def test_new_series_initial_download_is_skipped(env):
     make_cbz(library, "Nova/[0004]_Chapter_4.cbz", RAW)
     sync_library(config, registry, now=now + 2 * window - 120)
 
-    assert registry.pending() == []
-    assert {c.status for c in registry.all() if c.path.startswith("Nova/")} == {reg.SEEN}
+    assert [c.path for c in registry.pending()] == ["Nova/[0001]_Chapter_1.cbz"]
+    seen = {c.path for c in registry.all() if c.status == reg.SEEN and c.path.startswith("Nova/")}
+    assert seen == {f"Nova/[000{i}]_Chapter_{i}.cbz" for i in (2, 3, 4)}
 
     make_cbz(library, "Nova/[0005]_Chapter_5.cbz", RAW)
     sync_library(config, registry, now=now + 3 * window)
-    assert [c.path for c in registry.pending()] == ["Nova/[0005]_Chapter_5.cbz"]
+    assert {c.path for c in registry.pending()} == {
+        "Nova/[0001]_Chapter_1.cbz",
+        "Nova/[0005]_Chapter_5.cbz",
+    }
+
+
+def test_first_chapter_of_new_series_is_published_during_the_window(env):
+    config, registry, library = env
+    start(config, registry, library)
+    # created out of order: the first chapter is the lowest one, not the first listed
+    for i in (3, 1, 2):
+        make_cbz(library, f"Nova/[000{i}]_Chapter_{i}.cbz", RAW)
+    sync_library(config, registry)
+
+    assert process_pending(config, registry) == 1
+    published = [p.name for p in (config.output_dir / "Nova").glob("*.cbz")]
+    assert published == ["[0001]_Chapter_1.cbz"]
+
+
+def test_first_chapter_of_new_series_waits_until_it_is_written(env):
+    config, registry, library = env
+    start(config, registry, library)
+    now = time.time()
+    make_cbz(library, "Nova/[0001]_Chapter_1.cbz", RAW, mtime=now)
+    sync_library(config, registry, now=now)
+    assert registry.pending() == []
+
+    sync_library(config, registry, now=now + 180)
+    assert [c.path for c in registry.pending()] == ["Nova/[0001]_Chapter_1.cbz"]
+
+
+def test_queued_first_chapter_rewritten_stays_queued(env):
+    config, registry, library = env
+    start(config, registry, library)
+    make_cbz(library, "Nova/[0001]_Chapter_1.cbz", RAW)
+    sync_library(config, registry)
+    make_cbz(library, "Nova/[0001]_Chapter_1.cbz", RAW, mtime=OLD + 60)
+    sync_library(config, registry)
+    assert [c.path for c in registry.pending()] == ["Nova/[0001]_Chapter_1.cbz"]
+
+
+def test_new_series_from_other_source_is_not_queued(env):
+    config, registry, library = env
+    start(config, registry, library)
+    make_cbz(library, "Nova/[0001]_Chapter_1.cbz", EN)
+    sync_library(config, registry)
+    assert registry.pending() == []
+
+
+def test_database_without_burst_column_is_migrated(tmp_path):
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE series (name TEXT PRIMARY KEY, baseline_until REAL NOT NULL)")
+    conn.execute("INSERT INTO series VALUES ('Raw', 5)")
+    conn.commit()
+    conn.close()
+
+    for _ in range(2):
+        registry = reg.Registry(db)
+        assert registry.series_baselines() == {"Raw": 5}
+        assert registry.held_series(now=1) == set()
+        registry.close()
 
 
 def test_new_chapter_in_existing_series_is_not_a_new_series(env):
@@ -256,8 +319,9 @@ def test_series_removed_and_added_again_is_new(env):
     sync_library(config, registry)
 
     make_cbz(library, "Raw/[0001]_Chapter_1.cbz", RAW)
+    make_cbz(library, "Raw/[0002]_Chapter_2.cbz", RAW)
     sync_library(config, registry)
-    assert registry.pending() == []
+    assert [c.path for c in registry.pending()] == ["Raw/[0001]_Chapter_1.cbz"]
 
 
 def test_force_ends_new_series_window(env):
@@ -427,4 +491,17 @@ def test_chapter_still_being_written_keeps_the_window_open(env):
     sync_library(config, registry, now=arrival)
     sync_library(config, registry, now=arrival + 300)
 
+    assert registry.get("Nova/[0002]_Chapter_2.cbz").status == reg.SEEN
+
+
+def test_queued_chapter_rewritten_in_a_burst_is_skipped(env):
+    config, registry, library = env
+    start(config, registry, library)
+    make_cbz(library, "Raw/[0001]_Chapter_1.cbz", RAW)
+    sync_library(config, registry)
+    assert len(registry.pending()) == 1
+
+    for i in range(1, 6):
+        make_cbz(library, f"Raw/[000{i}]_Chapter_{i}.cbz", RAW, mtime=OLD + 60)
+    sync_library(config, registry)
     assert registry.pending() == []

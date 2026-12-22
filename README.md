@@ -12,14 +12,14 @@ Runs [mokuro](https://github.com/kha-white/mokuro) on the raw chapters Kaizoku d
 
 - Every `SCAN_INTERVAL_SECONDS` it scans the library. A `.cbz` is queued once it has been untouched for `MIN_AGE_SECONDS` and the `<Web>` of its `ComicInfo.xml` belongs to one of the `SOURCES`.
 - On the **first run** everything that already exists is recorded and skipped: only chapters downloaded afterwards are processed.
-- **New series** in the library: its initial download is skipped the same way. Incoming chapters are recorded without processing until `SERIES_BASELINE_SECONDS` pass with no new chapter in it; from then on every new chapter is processed. To process the initial backlog too, use `force`.
+- **New series** in the library: the first chapter is queued right away and the rest of its initial download is skipped. Those chapters are recorded without processing until `SERIES_BASELINE_SECONDS` pass with no new chapter in it; from then on every new chapter is processed. To process the initial backlog too, use `force`.
 - mokuro takes the series title from the folder the `.cbz` is in, which in staging is the chapter's folder. Before publishing, the `.mokuro` gets `title` = the series folder name and `title_uuid` = a fixed `uuid5` of that name, so every chapter lands in the same series in the reader.
 - One chapter at a time. The published `.cbz` is a hardlink (takes no space); the `.mokuro` is moved before the `.cbz`, so the reader never lists a volume without OCR.
 - Failure: retried on the next scans; after `MAX_ATTEMPTS` it gives up and notifies on ntfy.
 - `.cbz` deleted from the library → the published pair is deleted too.
 - Redownload (mtime/size changed) → reprocessed.
 - In both cases the cover (`<Chapter>.webp`/`.jpg`) the reader uploaded next to the `.cbz` is deleted, because the reader only generates a cover for a volume that has none; the new one is made when the volume is downloaded in the reader. The same goes for an import that replaces the published `.cbz`.
-- **Burst** in a known series (`SERIES_BURST_THRESHOLD` new or changed chapters in the same scan, as when the series is deleted and added again in Kaizoku from another source) → treated as a new series: nothing is processed until `SERIES_BASELINE_SECONDS` pass with no new chapter. An already published chapter keeps its old pair, which stays consistent because the published `.cbz` still points to the old file; it is only unpublished if the file was overwritten in place (same inode).
+- **Burst** in a known series (`SERIES_BURST_THRESHOLD` new or changed chapters in the same scan, as when the series is deleted and added again in Kaizoku from another source) → treated as an initial download: nothing is processed, not even the first chapter, until `SERIES_BASELINE_SECONDS` pass with no new chapter. An already published chapter keeps its old pair, which stays consistent because the published `.cbz` still points to the old file; it is only unpublished if the file was overwritten in place (same inode).
 
 Folders starting with `.` in the library are skipped.
 

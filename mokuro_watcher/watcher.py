@@ -17,9 +17,10 @@ def sync_library(config: Config, registry: reg.Registry, now: float | None = Non
 
     On the very first run every existing chapter becomes `seen` (or `ignored`) so only
     chapters downloaded afterwards get processed. A series that shows up later gets the
-    same treatment for its initial download: its chapters are `seen` until
-    `series_baseline_seconds` pass without a new one arriving. So does a known series
-    that gets `series_burst_threshold` new or changed chapters in one scan, which is what
+    same treatment for its initial download, except for its first chapter, which is queued
+    right away: the others are `seen` until `series_baseline_seconds` pass without a new
+    one arriving. A known series gets it too, with no exception for the first chapter, if it
+    gets `series_burst_threshold` new or changed chapters in one scan, which is what
     re-adding it in Kaizoku from another source looks like. A chapter already published
     keeps its pair through that window, unless its file was rewritten in place.
     """
@@ -33,6 +34,8 @@ def sync_library(config: Config, registry: reg.Registry, now: float | None = Non
     if not baseline:
         _open_burst_windows(config, registry, files, series_until, known_series, now)
 
+    in_burst = registry.held_series(now)
+
     for file in files:
         present.add(file.path)
         series = file.path.split("/", 1)[0]
@@ -41,13 +44,14 @@ def sync_library(config: Config, registry: reg.Registry, now: float | None = Non
             series_until[series] = now + config.series_baseline_seconds if is_new else 0
             registry.set_series_baseline(series, series_until[series])
             if is_new:
-                log.info("new series: %s, initial download skipped", series)
+                log.info("new series: %s, only its first chapter is queued", series)
         series_baseline = series_until[series] > now
 
         known = registry.get(file.path)
         if known and known.mtime_ns == file.mtime_ns and known.size == file.size:
             continue
         settling = baseline or series_baseline
+        new_series = series_baseline and series not in in_burst
         if series_baseline:
             series_until[series] = now + config.series_baseline_seconds
             registry.set_series_baseline(series, series_until[series])
@@ -56,6 +60,10 @@ def sync_library(config: Config, registry: reg.Registry, now: float | None = Non
         raw = is_raw_source(config.library_dir / file.path, config.sources)
         if not raw:
             status = reg.IGNORED
+        elif new_series and series not in known_series:
+            status = reg.PENDING  # first chapter of a new series
+        elif new_series and known and known.status == reg.PENDING:
+            status = reg.PENDING  # already queued, rewritten before being processed
         elif settling:
             status = reg.SEEN
         else:
@@ -66,6 +74,7 @@ def sync_library(config: Config, registry: reg.Registry, now: float | None = Non
             else:
                 unpublish_chapter(file.path, config.output_dir)
         registry.upsert(file.path, file.mtime_ns, file.size, status)
+        known_series.add(series)
         if status == reg.PENDING:
             log.info("new chapter: %s", file.path)
 
@@ -113,6 +122,7 @@ def _open_burst_windows(
         if count >= config.series_burst_threshold:
             series_until[series] = now + config.series_baseline_seconds
             registry.set_series_baseline(series, series_until[series])
+            registry.mark_series_burst(series)
             log.info("burst in %s: %d chapters, treated as an initial download", series, count)
 
 
@@ -135,9 +145,9 @@ def _published_pair_intact(config: Config, rel_path: str) -> bool:
 
 
 def process_pending(config: Config, registry: reg.Registry, now: float | None = None) -> int:
-    """Process the queue, holding back series whose initial download window is open."""
+    """Process the queue, holding back known series whose burst window is open."""
     now = time.time() if now is None else now
-    held = {name for name, until in registry.series_baselines().items() if until > now}
+    held = registry.held_series(now)
     processed = 0
     for chapter in registry.pending():
         if chapter.path.split("/", 1)[0] in held:
